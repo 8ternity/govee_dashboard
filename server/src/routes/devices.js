@@ -15,7 +15,7 @@ function rgbToHex({ r, g, b }) {
   );
 }
 
-router.post('/sync-ips', async (_req, res) => {
+router.post('/sync-ips', async (req, res) => {
   try {
     const devices = store.getDevices();
     if (devices.length === 0) {
@@ -155,21 +155,24 @@ router.post('/status', async (req, res) => {
 
   const devices = store.getDevices();
   const targets = devices.filter((d) => ids.includes(d.id));
-  const byIp = await govee.queryStatuses(targets.map((d) => d.ip));
-
-  const result = {};
-  for (const d of targets) {
-    const status = byIp[d.ip];
-    result[d.id] = status
-      ? {
-          on: status.on,
-          brightness: status.brightness,
-          color: rgbToHex(status.color),
-          kelvin: status.kelvin,
-        }
-      : null;
+  try {
+    const byIp = await govee.queryStatuses(targets.map((d) => d.ip));
+    const result = {};
+    for (const d of targets) {
+      const status = byIp[d.ip];
+      result[d.id] = status
+        ? {
+            on: status.on,
+            brightness: status.brightness,
+            color: rgbToHex(status.color),
+            kelvin: status.kelvin,
+          }
+        : null;
+    }
+    res.json(result);
+  } catch (err) {
+    respondError(req, res, err);
   }
-  res.json(result);
 });
 
 router.get('/:id/status', async (req, res) => {

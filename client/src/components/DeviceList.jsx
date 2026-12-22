@@ -88,6 +88,7 @@ export default function DeviceList({ devices, presets, loading, onUpdate, onErro
               >
                 <DeviceCard
                   device={device}
+                  devices={devices}
                   presets={presets}
                   onUpdate={onUpdate}
                   onError={onError}

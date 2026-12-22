@@ -58,7 +58,7 @@ const messages = {
     'twitch.debug.simulated': 'Simulation manuelle : {eventKey}',
     'twitch.debug.waitingDisabled': 'EventSub en attente (réactions désactivées)',
     'twitch.debug.alertReconnect': 'EventSub déconnecté — clique sur « Tester la connexion » pour reconnecter et réinscrire les événements Twitch.',
-    'govee.udpPortInUse': 'Port UDP 4002 déjà utilisé. Ferme Govee LAN Control ou homebridge-govee.',
+    'govee.udpPortInUse': 'Port UDP 4002 déjà occupé par un autre programme — le dashboard ne peut pas recevoir les réponses des lumières. Ferme les autres applis Govee (ex. plugin Stream Deck « Govee Light Management », Govee Home, homebridge-govee).',
     'govee.noResponse': 'Aucune réponse de {ip}. Vérifie que l\'API LAN est activée dans l\'app Govee.',
   },
   en_US: {
@@ -116,7 +116,7 @@ const messages = {
     'twitch.debug.simulated': 'Manual simulation: {eventKey}',
     'twitch.debug.waitingDisabled': 'EventSub waiting (reactions disabled)',
     'twitch.debug.alertReconnect': 'EventSub disconnected — click "Test connection" to reconnect and re-subscribe Twitch events.',
-    'govee.udpPortInUse': 'UDP port 4002 already in use. Close Govee LAN Control or homebridge-govee.',
+    'govee.udpPortInUse': 'UDP port 4002 is already in use by another program — the dashboard cannot receive the lights\' responses. Close other Govee apps (e.g. the Stream Deck "Govee Light Management" plugin, Govee Home, homebridge-govee).',
     'govee.noResponse': 'No response from {ip}. Make sure the LAN API is enabled in the Govee app.',
   },
 };

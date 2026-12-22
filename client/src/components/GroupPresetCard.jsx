@@ -58,12 +58,13 @@ export default function GroupPresetCard({ devices, presets, onError, onUpdate })
         <DevicePresetSection
           ref={presetSectionRef}
           device={device}
+          devices={devices}
           presets={presets}
           state={{ ...state, commands: lastCommands }}
           linkedIds={linkedIds}
           groupLinked={groupLinked}
           isLinked={isLinked}
-          onApplyState={(patch) => patchState(primaryId, patch)}
+          onApplyState={(deviceId, patch) => patchState(deviceId, patch)}
           onCommandsChange={setLastCommands}
           onPresetApplied={setToast}
           onError={onError}

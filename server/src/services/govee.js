@@ -16,6 +16,22 @@ function withUdpLock(fn) {
   return run;
 }
 
+function isBindError(err) {
+  return Boolean(
+    err && (err.code === 'EACCES' || err.code === 'EADDRINUSE')
+  );
+}
+
+export function isUdpPortError(err) {
+  return (
+    err instanceof AppError && err.errorKey === 'govee.udpPortInUse'
+  );
+}
+
+function mapSocketError(err) {
+  return isBindError(err) ? new AppError('govee.udpPortInUse', {}, 500) : err;
+}
+
 function parseOnOff(value) {
   if (value === undefined || value === null) return false;
   if (typeof value === 'boolean') return value;
@@ -182,7 +198,7 @@ export function queryConfiguredDevices(ips, options = {}) {
   const uniqueIps = [...new Set(ips)];
   return withUdpLock(
     () =>
-      new Promise((resolve) => {
+      new Promise((resolve, reject) => {
         const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
         const found = new Map();
         const responded = new Set();
@@ -219,7 +235,14 @@ export function queryConfiguredDevices(ips, options = {}) {
           }
         });
 
-        socket.on('error', () => finish());
+        socket.on('error', (err) => {
+          if (isBindError(err) && !closed) {
+            cleanup();
+            reject(new AppError('govee.udpPortInUse', {}, 500));
+            return;
+          }
+          finish();
+        });
 
         socket.bind(LISTEN_PORT, () => {
           for (const ip of uniqueIps) {
@@ -294,7 +317,7 @@ export async function queryStatus(ip, timeout = 4000) {
 
         socket.on('error', (err) => {
           cleanup();
-          reject(err);
+          reject(mapSocketError(err));
         });
 
         socket.bind(LISTEN_PORT, () => {
@@ -315,15 +338,30 @@ export async function queryStatus(ip, timeout = 4000) {
 }
 
 export async function queryStatuses(ips) {
-  const entries = await Promise.all(
+  const entries = [];
+  const errors = [];
+  await Promise.all(
     ips.map(async (ip) => {
       try {
-        return [ip, await queryStatus(ip)];
-      } catch {
-        return [ip, null];
+        entries.push([ip, await queryStatus(ip)]);
+      } catch (err) {
+        errors.push(err);
+        entries.push([ip, null]);
       }
     })
   );
+
+  // Si le port d'écoute 4002 est occupé, toutes les requêtes échouent pour la
+  // même raison : on remonte l'erreur explicite plutôt que de renvoyer des
+  // statuts « null » qui s'afficheraient à tort comme « Hors ligne ».
+  if (
+    errors.length > 0 &&
+    entries.every(([, status]) => status === null) &&
+    errors.every(isUdpPortError)
+  ) {
+    throw errors[0];
+  }
+
   return Object.fromEntries(entries);
 }
 

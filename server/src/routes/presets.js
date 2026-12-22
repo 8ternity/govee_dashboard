@@ -11,7 +11,7 @@ router.get('/', (_req, res) => {
 });
 
 router.post('/', (req, res) => {
-  const { name, targets, state } = req.body;
+  const { name, targets, state, states } = req.body;
   if (!name || !targets || !state) {
     return sendError(req, res, 400, 'preset.nameTargetsStateRequired');
   }
@@ -24,6 +24,11 @@ router.post('/', (req, res) => {
     state,
     createdAt: new Date().toISOString(),
   };
+  // Preset « lié — configuration unique » : une entrée par deviceId.
+  if (states && typeof states === 'object') {
+    entry.states = states;
+    entry.unique = true;
+  }
 
   presets.push(entry);
   store.savePresets(presets);
@@ -35,10 +40,19 @@ router.patch('/:id', (req, res) => {
   const idx = presets.findIndex((p) => p.id === req.params.id);
   if (idx === -1) return sendError(req, res, 404, 'common.notFound');
 
-  const { name, targets, state } = req.body;
+  const { name, targets, state, states } = req.body;
   if (name !== undefined) presets[idx].name = name;
   if (targets !== undefined) presets[idx].targets = targets;
   if (state !== undefined) presets[idx].state = state;
+  if (states !== undefined) {
+    if (states && typeof states === 'object' && Object.keys(states).length) {
+      presets[idx].states = states;
+      presets[idx].unique = true;
+    } else {
+      delete presets[idx].states;
+      delete presets[idx].unique;
+    }
+  }
 
   store.savePresets(presets);
   res.json(presets[idx]);

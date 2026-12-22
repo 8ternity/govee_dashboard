@@ -26,4 +26,4 @@ Write-Host "https://localhost:3001"
 Write-Host ""
 
 Set-Location $ServerDir
-npm run dev
+npm start

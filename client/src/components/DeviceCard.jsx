@@ -35,7 +35,7 @@ function hexToRgb(hex) {
   };
 }
 
-export default function DeviceCard({ device, presets, onUpdate, onError, isDragging, onDragStart, onDragEnd }) {
+export default function DeviceCard({ device, devices = [], presets, onUpdate, onError, isDragging, onDragStart, onDragEnd }) {
   const t = useT();
   const {
     linkedIds,
@@ -159,7 +159,8 @@ export default function DeviceCard({ device, presets, onUpdate, onError, isDragg
     <Card
       className={cn(
         'relative gap-4 transition-colors',
-        selected && 'border-primary/60',
+        linked && 'border-success/60',
+        selected && !linked && 'border-primary/60',
         isDragging && 'opacity-40'
       )}
     >
@@ -333,12 +334,13 @@ export default function DeviceCard({ device, presets, onUpdate, onError, isDragg
             <DevicePresetSection
               ref={presetSectionRef}
               device={device}
+              devices={devices}
               presets={presets}
               state={presetState}
               linkedIds={linkedIds}
               groupLinked={groupLinked}
               isLinked={isLinked}
-              onApplyState={(patch) => patchState(device.id, patch)}
+              onApplyState={(deviceId, patch) => patchState(deviceId, patch)}
               onCommandsChange={setLastCommands}
               onPresetApplied={setPresetToast}
               onError={onError}

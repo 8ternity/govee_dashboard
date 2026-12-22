@@ -4,76 +4,113 @@ import { resolveEffectByKey } from './effects.js';
 import { AppError } from '../errors.js';
 import { t, DEFAULT_LOCALE } from '../i18n.js';
 
-export function resolvePresetIps(preset) {
+export function resolvePresetDevices(preset) {
   const devices = store.getDevices();
   const groups = store.getGroups();
-  const ips = new Set();
   const missingTargets = [];
+  const resolved = [];
+  const seen = new Set();
 
-  for (const target of preset.targets) {
+  const addDevice = (id) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const d = devices.find((dev) => dev.id === id);
+    if (!d) {
+      missingTargets.push(id);
+      return;
+    }
+    resolved.push({
+      id: d.id,
+      ip: d.ip,
+      // Configuration individuelle du preset « effet unique », sinon état
+      // partagé (rétrocompatibilité avec les presets sans `states`).
+      state: preset.states?.[d.id] ?? preset.state,
+    });
+  };
+
+  for (const target of preset.targets ?? []) {
     if (target.type === 'device') {
-      const d = devices.find((dev) => dev.id === target.id);
-      if (d) ips.add(d.ip);
-      else missingTargets.push(target.id);
+      addDevice(target.id);
     } else if (target.type === 'group') {
       const g = groups.find((gr) => gr.id === target.id);
       if (g) {
-        for (const d of devices.filter((dev) => g.deviceIds.includes(dev.id))) {
-          ips.add(d.ip);
-        }
+        for (const id of g.deviceIds) addDevice(id);
       } else {
         missingTargets.push(target.id);
       }
     }
   }
-  return { ips: [...ips], missingTargets };
+  return { devices: resolved, missingTargets };
+}
+
+export function resolvePresetIps(preset) {
+  const { devices, missingTargets } = resolvePresetDevices(preset);
+  return { ips: [...new Set(devices.map((d) => d.ip))], missingTargets };
 }
 
 export function validatePresetTargets(preset, locale = DEFAULT_LOCALE) {
-  const { ips, missingTargets } = resolvePresetIps(preset);
+  const { devices, missingTargets } = resolvePresetDevices(preset);
   const issues = [];
   if (missingTargets.length) {
     issues.push(t(locale, 'preset.missingTargets', { count: missingTargets.length }));
   }
-  if (!ips.length) {
+  if (!devices.length) {
     issues.push(t(locale, 'preset.noReachableLights'));
   }
-  if (preset.state?.activeFx && !preset.state?.commands?.length) {
+  const isBrokenFx = (s) => s?.activeFx && !s?.commands?.length;
+  if (isBrokenFx(preset.state)) {
     issues.push(t(locale, 'preset.effectWithoutCommands'));
   }
-  return { ok: issues.length === 0, ips, missingTargets, issues };
+  for (const state of Object.values(preset.states ?? {})) {
+    if (isBrokenFx(state)) {
+      issues.push(t(locale, 'preset.effectWithoutCommands'));
+    }
+  }
+  return {
+    ok: issues.length === 0,
+    ips: [...new Set(devices.map((d) => d.ip))],
+    missingTargets,
+    issues,
+  };
+}
+
+async function applyDeviceState(ip, state) {
+  if (!state) return;
+  if (state.on !== undefined) {
+    await (state.on ? govee.turnOn(ip) : govee.turnOff(ip));
+  }
+  if (state.brightness !== undefined) {
+    await govee.setBrightness(ip, state.brightness);
+  }
+  if (state.commands?.length) {
+    await govee.sendPtReal(ip, state.commands);
+    return;
+  }
+  if (state.kelvin !== undefined) {
+    await govee.setColorTemperature(ip, state.kelvin);
+    return;
+  }
+  if (state.color) {
+    const { r, g, b } = state.color;
+    await govee.setColor(ip, r, g, b);
+  }
+  if (state.kelvin !== undefined) {
+    await govee.setColorTemperature(ip, state.kelvin);
+  }
 }
 
 export async function applyPreset(preset) {
-  const { ips, missingTargets } = resolvePresetIps(preset);
-  if (!ips.length) {
+  const { devices, missingTargets } = resolvePresetDevices(preset);
+  if (!devices.length) {
     throw missingTargets.length
       ? new AppError('preset.oldLinkedLights')
       : new AppError('preset.noTargetLights');
   }
 
   const results = [];
-  for (const ip of ips) {
-    if (preset.state.on !== undefined) {
-      await (preset.state.on ? govee.turnOn(ip) : govee.turnOff(ip));
-    }
-    if (preset.state.brightness !== undefined) {
-      await govee.setBrightness(ip, preset.state.brightness);
-    }
-    if (preset.state.commands?.length) {
-      await govee.sendPtReal(ip, preset.state.commands);
-    } else if (preset.state.kelvin !== undefined) {
-      await govee.setColorTemperature(ip, preset.state.kelvin);
-    } else {
-      if (preset.state.color) {
-        const { r, g, b } = preset.state.color;
-        await govee.setColor(ip, r, g, b);
-      }
-      if (preset.state.kelvin !== undefined) {
-        await govee.setColorTemperature(ip, preset.state.kelvin);
-      }
-    }
-    results.push(ip);
+  for (const device of devices) {
+    await applyDeviceState(device.ip, device.state);
+    if (device.state) results.push(device.ip);
   }
   return results;
 }
@@ -82,9 +119,14 @@ function getActiveFxForDevice(deviceId) {
   const settings = store.getSettings();
   const { link, linkedState, deviceStates } = settings;
   const perDevice = deviceStates?.[deviceId];
-  if (perDevice) return perDevice;
-  if (link?.enabled && link.deviceIds?.includes(deviceId) && linkedState?.activeFx) {
-    return linkedState.activeFx;
+  // Format ancien : string. Format actuel : objet { ..., activeFx }.
+  const perDeviceFx =
+    typeof perDevice === 'string' ? perDevice : perDevice?.activeFx ?? null;
+  if (perDeviceFx) return perDeviceFx;
+  if (link?.enabled && link.deviceIds?.includes(deviceId)) {
+    return typeof linkedState === 'string'
+      ? linkedState
+      : linkedState?.activeFx ?? null;
   }
   return null;
 }

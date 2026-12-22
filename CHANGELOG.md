@@ -2,6 +2,40 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.1.3] — 2026-12-22
+
+### Added
+- **Presets live on the light cards** — every preset (simple, linked and unique-per-light) is created, applied, edited and grouped from the LEFT / RIGHT light cards; there is no global Presets section. A preset now shows on any card whose light is among its targets, so a grouped preset stays reachable and applies to the whole group from any of its lights.
+- **"Créer un preset groupé"** (on the cards) — creates a multi-light preset with an independent color + brightness per light, even when the lights are not linked. The dialog lets you pick the included lights and pre-fills each row with the light's current state; editing supports the same, including adding/removing lights (single-light edit converts the preset back to a simple one).
+- **Linked presets with a unique configuration per light** — presets can now carry a `states` map (one config per device id, `state` kept as shared fallback). Creation: when lights are linked, a switch in the create dialog shows one row per light (own color + brightness, prefilled from each light's current state). Chips show a palette icon with a hover tooltip and can be edited per light. `applyPreset` applies each light its own state; fully backward compatible (`preset-apply.js`).
+- **Green chips for linked presets** — chips that target the linked group use the light `success` styling, like the linked-lights badge.
+- **Preset editing** — a pencil button on each preset chip now opens a dialog to edit a preset without recreating it. Backed by the existing `PATCH /api/presets/:id`.
+
+### Removed
+- **Header "Lumières liés" button** — the top-right link/unlink button is gone; linking state is already shown on each light card (green border + linked-count badge) and linking/unlinking is done with the link icon on each card. Removed the now-dead `handleHeaderLink`/`unlinkAll` helpers and the `app.linkLights`/`app.linkTitle`/`app.unlinkTitle` i18n keys.
+
+### Changed
+- **Per-light display while linked** — `getState` now returns each light's own real state instead of the shared `linkedState`, so cards show their true color/brightness even when linked (e.g. "Police Red/Blue": LEFT red 34 %, RIGHT blue 60 %). `patchState` no longer broadcasts a patch to the whole group, and applying a preset patches each target light with its own `states` entry. Group controls (power/brightness/color/effects) still broadcast to all linked lights via `control()` + live refresh. `linkedState` remains the primary light's snapshot for persistence/restore.
+- **Green border on linked light cards** — `DeviceCard` gets a `border-success/60` border while linked (replacing the primary-color border used for a single selection).
+- **Effect presets now have editable brightness** — editing a scene/effect preset (e.g. "Rainbow-B - 63%") used to expose only the name; the dialog now shows each target light with a brightness slider prefilled with the preset's saved level, so Left and Right can carry different brightness values. On save, the preset stores a per-light `states` map (each light keeps the shared effect config — activeFx/commands/kelvin — with its own brightness); applying it sets each light's brightness before sending the effect commands. Color stays read-only for effect presets.
+- **Linked / Grouped badges on preset chips** — after the preset label, a small highlighted badge now states the preset's reach: **"Groupé"** (green pill + highlighted palette icon) for unique-per-light presets on 2+ lights, or **"Lié"** (primary pill + highlighted link icon) for shared-state presets covering multiple lights. Simple single-light presets stay plain. Previously every chip on a linked context was uniformly green.
+- **Grouping an existing preset** — each preset chip gets a "Grouper" (combine) icon and the card edit dialogs now include a "Lumières visées" checklist, so one "Appliquer" button drives all of the group's lights at once (simple presets become per-light configs when 2+ lights are selected; effect/scene presets keep their shared effect and simply change their targets).
+- Wording: "config unique par lumière" renamed to **"Effet unique sur plusieurs lumières"** (icon tooltip, create switch).
+- **Link + last known state are restored at startup before any network access** (`LinkContext`): linked lights and the last persisted state (on / brightness / color / activeFx) are applied immediately from `settings.json`; a live status probe then runs in the background. If the probe fails (UDP 4002 busy, lights unreachable), the restored state is kept — the offline badge only appears when a probe **completes** and a light fails to answer, instead of wiping everything to defaults.
+- Device states are persisted in full on every change (`linkedState` / `deviceStates` in `settings.json`), keeping compatibility with the legacy string-only `activeFx` format.
+- `applyPresetWithRestore` snapshots are compatible with both state formats.
+
+### Fixed
+- **Linked lights were not remembered across restarts** — root cause: `toggleLinked` scheduled a debounced PATCH for the `link` state, but adding the second light also called `setLinkedState`, whose persist effect cleared the pending timer and replaced the patch — so only the first light was ever saved (`settings.json` ended with `enabled: false` and a single `deviceId`). `persist` now merges pending patches into one request instead of discarding them, and `toggleLinked` no longer performs side effects inside the state updater. The restore path in `LinkContext` already read `settings.link.deviceIds` correctly.
+- **Browser opened twice at startup** — two causes fixed: (1) `start.ps1` launched `npm run dev` (`node --watch`), so any watch restart could fire the browser open again; the launcher now uses `npm start` (stable server, watch stays available for development). (2) `openBrowser` used `exec` + an `explorer.exe` fallback on any exit error, which could open a second tab; Chrome is now launched with a detached `spawn` (no error callback, no fallback), and a once-per-process guard prevents any duplicate open.
+- **Edit (pencil) button crashed the whole page** — preset states store colors as `{r,g,b}` objects (server format), but the edit dialog's `describeCurrent` called `.toUpperCase()` on the raw value, throwing and unmounting the app. Color handling in the preset components now accepts both hex strings and `{r,g,b}` objects (`rgbToHex` normalizes, `describeCurrent`/`colorName` use the normalized value), and the edit dialog tolerates presets without a shared `state`. Affects the card preset chips.
+- **Lights wrongly shown « Hors ligne » / offline while reachable** — root cause: another program (e.g. the Stream Deck plugin *Govee Light Management*) holds the Govee LAN reply port (UDP 4002) exclusively, so the dashboard server could never receive scan/devStatus responses. Fixes:
+  - Explicit `govee.udpPortInUse` error surfaced on `/api/devices/sync-ips` and `/api/devices/status` instead of silently showing every light offline, and displayed in the dashboard banner (`err.key` present).
+  - Server logs a clear warning at startup when UDP 4002 is already occupied.
+  - Also fixed a pre-existing crash in the `/sync-ips` error path (`respondError(req, ...)` referenced an undefined `req`).
+
+---
+
 ## [1.1.1] — 2026-08-01
 
 ### Fixed

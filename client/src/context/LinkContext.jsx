@@ -24,6 +24,27 @@ function stateFromLive(status, activeFx = null) {
   };
 }
 
+function readActiveFx(saved) {
+  if (typeof saved === 'string') return saved || null;
+  return saved?.activeFx ?? null;
+}
+
+// Reconstruit un état d'interface à partir de la sauvegarde du dernier état
+// connu. Compatibilité avec l'ancien format (chaîne « activeFx » seule).
+function stateFromSaved(saved) {
+  if (typeof saved === 'string') {
+    return { ...DEFAULT_UI_STATE, activeFx: saved, online: true };
+  }
+  if (!saved || typeof saved !== 'object') return null;
+  return {
+    on: Boolean(saved.on),
+    brightness: saved.brightness ?? 50,
+    color: saved.color ?? '#ffffff',
+    activeFx: saved.activeFx ?? null,
+    online: saved.online !== false,
+  };
+}
+
 function isGroupLinked(ids) {
   return ids.size >= 2;
 }
@@ -34,14 +55,21 @@ export function LinkProvider({ children, deviceIds = [] }) {
   const [linkedState, setLinkedState] = useState(DEFAULT_UI_STATE);
   const [ready, setReady] = useState(false);
   const persistTimer = useRef(null);
+  const persistPendingRef = useRef({});
   const activeFxRef = useRef({ linked: null, devices: {} });
   const deviceIdsRef = useRef(deviceIds);
   deviceIdsRef.current = deviceIds;
 
+  // Les patchs se FUSIONNENT : un nouvel appel ne doit jamais annuler un
+  // patch en attente (ex. le patch « link » programmé par toggleLinked ne
+  // doit pas être perdu quand l'effet de persistance des états se déclenche).
   const persist = useCallback((patch) => {
+    Object.assign(persistPendingRef.current, patch);
     if (persistTimer.current) clearTimeout(persistTimer.current);
     persistTimer.current = setTimeout(() => {
-      api.updateSettings(patch).catch(() => {});
+      const pending = persistPendingRef.current;
+      persistPendingRef.current = {};
+      api.updateSettings(pending).catch(() => {});
     }, 250);
   }, []);
 
@@ -57,21 +85,30 @@ export function LinkProvider({ children, deviceIds = [] }) {
     [persist]
   );
 
-  const persistActiveFx = useCallback(() => {
-    persist({
-      linkedState: { activeFx: activeFxRef.current.linked },
-      deviceStates: activeFxRef.current.devices,
-    });
-  }, [persist]);
+  // Chaque changement d'état (liens inclus) est persévéré : le dernier état
+  // connu est ainsi restauré au prochain démarrage, même si les lumières sont
+  // momentanément injoignables.
+  useEffect(() => {
+    if (!ready) return;
+    persist({ linkedState, deviceStates });
+  }, [ready, linkedState, deviceStates, persist]);
 
+  // Fusionne les statuts réels dans l'état courant SANS écraser le dernier
+  // état sauvegardé : une lumière qui ne répond pas garde ses valeurs, seul
+  // le badge « hors ligne » reflète l'échec de la sonde.
   const applyLiveToState = useCallback((live, validIds) => {
     const ids = deviceIdsRef.current;
-    const perDevice = {};
-    for (const id of ids) {
-      const fx = activeFxRef.current.devices[id] ?? null;
-      perDevice[id] = stateFromLive(live[id], fx);
-    }
-    setDeviceStates(perDevice);
+    setDeviceStates((prev) => {
+      const next = { ...prev };
+      for (const id of ids) {
+        if (!(id in live)) continue;
+        const fx = activeFxRef.current.devices[id] ?? null;
+        if (live[id]) next[id] = stateFromLive(live[id], fx);
+        else if (next[id]) next[id] = { ...next[id], online: false };
+        else next[id] = { ...DEFAULT_UI_STATE, online: false };
+      }
+      return next;
+    });
 
     if (validIds.length >= 2) {
       const primary = validIds[0];
@@ -79,43 +116,32 @@ export function LinkProvider({ children, deviceIds = [] }) {
         activeFxRef.current.linked ??
         activeFxRef.current.devices[primary] ??
         null;
-      const allOnline = validIds.every((id) => live[id]);
-      const base = stateFromLive(live[primary], fx);
-      setLinkedState({ ...base, online: allOnline });
+      if (live[primary]) {
+        const allOnline = validIds.every((id) => live[id]);
+        setLinkedState((prev) => ({
+          ...stateFromLive(live[primary], fx),
+          online: allOnline,
+        }));
+      } else {
+        setLinkedState((prev) => ({ ...prev, online: false }));
+      }
     }
   }, []);
 
   const refreshLiveStatus = useCallback(
     async (ids) => {
+      let live = null;
       try {
-        const live = await api.getDevicesStatus(ids);
-        setDeviceStates((prev) => {
-          const next = { ...prev };
-          for (const id of ids) {
-            if (live[id]) {
-              next[id] = stateFromLive(live[id], prev[id]?.activeFx ?? null);
-            }
-          }
-          return next;
-        });
-
-        if (isGroupLinked(linkedIds) && ids.some((id) => linkedIds.has(id))) {
-          const primary = [...linkedIds][0];
-          const allOnline = [...linkedIds].every((id) => live[id]);
-          if (live[primary]) {
-            setLinkedState((prev) => ({
-              ...stateFromLive(live[primary], prev.activeFx),
-              online: allOnline,
-            }));
-          } else {
-            setLinkedState((prev) => ({ ...prev, online: false }));
-          }
-        }
+        live = await api.getDevicesStatus([...new Set(ids)]);
       } catch {
-        /* ignore */
+        // Erreur explicite du serveur (ex. port 4002 occupé) : on garde
+        // l'état courant plutôt que de marquer les lumières hors ligne.
+        return;
       }
+      if (!live) return;
+      applyLiveToState(live, isGroupLinked(linkedIds) ? [...linkedIds] : []);
     },
-    [linkedIds]
+    [linkedIds, applyLiveToState]
   );
 
   useEffect(() => {
@@ -130,28 +156,54 @@ export function LinkProvider({ children, deviceIds = [] }) {
       setReady(false);
       try {
         const settings = await api.getSettings();
+        if (cancelled) return;
+
         const savedIds = settings.link?.deviceIds || [];
-        const validIds = savedIds.filter((id) => deviceIds.includes(id));
+        const validIds = savedIds.filter((id) =>
+          deviceIdsRef.current.includes(id)
+        );
 
         activeFxRef.current = {
-          linked: settings.linkedState?.activeFx ?? null,
+          linked: readActiveFx(settings.linkedState),
           devices: Object.fromEntries(
             Object.entries(settings.deviceStates || {}).map(([id, s]) => [
               id,
-              s?.activeFx ?? null,
+              readActiveFx(s),
             ])
           ),
         };
 
-        const live = await api.getDevicesStatus(deviceIds);
-        if (cancelled) return;
+        // 1. Restaurer immédiatement les liens et le dernier état connu —
+        //    sans toucher au réseau.
+        const restored = {};
+        for (const id of deviceIdsRef.current) {
+          const st = stateFromSaved(settings.deviceStates?.[id]);
+          if (st) restored[id] = st;
+        }
+        setDeviceStates(restored);
 
         if (validIds.length >= 2) {
+          const savedLinkedRaw =
+            typeof settings.linkedState === 'string'
+              ? { activeFx: settings.linkedState }
+              : settings.linkedState;
           setLinkedIds(new Set(validIds));
+          setLinkedState(stateFromSaved(savedLinkedRaw) ?? DEFAULT_UI_STATE);
         }
 
-        applyLiveToState(live, validIds);
         setReady(true);
+
+        // 2. Puis sonder l'état réel des lumières en arrière-plan. Si la
+        //    sonde échoue (port 4002 occupé, réseau indisponible), l'état
+        //    restauré est conservé tel quel.
+        let live = null;
+        try {
+          live = await api.getDevicesStatus(deviceIdsRef.current);
+        } catch {
+          return;
+        }
+        if (cancelled || !live) return;
+        applyLiveToState(live, validIds);
       } catch {
         if (!cancelled) setReady(true);
       }
@@ -161,7 +213,8 @@ export function LinkProvider({ children, deviceIds = [] }) {
     return () => {
       cancelled = true;
     };
-  }, [deviceIds.join(',')]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deviceIds.join(','), applyLiveToState]);
 
   const groupLinked = isGroupLinked(linkedIds);
 
@@ -171,75 +224,54 @@ export function LinkProvider({ children, deviceIds = [] }) {
   );
 
   const getState = useCallback(
-    (deviceId) => {
-      if (isLinked(deviceId)) return linkedState;
-      return deviceStates[deviceId] || DEFAULT_UI_STATE;
-    },
-    [isLinked, linkedState, deviceStates]
+    // Toujours l'état réel de CETTE lumière, même liée : un preset à
+    // configuration unique (ex. « Police Red/Blue ») donne des couleurs
+    // différentes à chaque lumière, et l'affichage doit le refléter.
+    (deviceId) => deviceStates[deviceId] || DEFAULT_UI_STATE,
+    [deviceStates]
   );
 
   const patchState = useCallback(
     (deviceId, patch) => {
       const fxPatch = patch.activeFx !== undefined ? { activeFx: patch.activeFx } : null;
 
-      if (isLinked(deviceId)) {
+      // Mise à jour de la lumière visée uniquement : ne pas propager le
+      // patch à tout le groupe, sinon l'application d'un preset à
+      // configuration unique écraserait les couleurs différentes.
+      // (La diffusion groupée est faite par control() + refreshLiveStatus.)
+      setDeviceStates((prev) => {
+        const next = {
+          ...prev,
+          [deviceId]: { ...(prev[deviceId] || DEFAULT_UI_STATE), ...patch },
+        };
+        if (fxPatch) activeFxRef.current.devices[deviceId] = patch.activeFx;
+        return next;
+      });
+
+      // linkedState = snapshot de la lumière primaire du groupe.
+      if (groupLinked && [...linkedIds][0] === deviceId) {
         setLinkedState((prev) => {
-          const next = { ...prev, ...patch };
-          if (fxPatch) {
-            activeFxRef.current.linked = patch.activeFx;
-            persistActiveFx();
-          }
-          return next;
-        });
-        setDeviceStates((prev) => {
-          const next = { ...prev };
-          for (const id of linkedIds) {
-            next[id] = { ...(next[id] || DEFAULT_UI_STATE), ...patch };
-            if (fxPatch) activeFxRef.current.devices[id] = patch.activeFx;
-          }
-          if (fxPatch) persistActiveFx();
-          return next;
-        });
-      } else {
-        setDeviceStates((prev) => {
-          const next = {
-            ...prev,
-            [deviceId]: { ...(prev[deviceId] || DEFAULT_UI_STATE), ...patch },
-          };
-          if (fxPatch) {
-            activeFxRef.current.devices[deviceId] = patch.activeFx;
-            persistActiveFx();
-          }
-          return next;
+          if (fxPatch) activeFxRef.current.linked = patch.activeFx;
+          return { ...prev, ...patch };
         });
       }
     },
-    [isLinked, linkedIds, persistActiveFx]
+    [groupLinked, linkedIds]
   );
 
-  const unlinkAll = useCallback(() => {
-    setLinkedIds(new Set());
-    persistLink(new Set());
-  }, [persistLink]);
-
-  const handleHeaderLink = () => {
-    if (groupLinked) unlinkAll();
-  };
-
   const toggleLinked = (id) => {
-    setLinkedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+    const next = new Set(linkedIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
 
-      if (isGroupLinked(next)) {
-        const primary = [...next][0];
-        setLinkedState(deviceStates[primary] || DEFAULT_UI_STATE);
-      }
+    setLinkedIds(next);
 
-      persistLink(next);
-      return next;
-    });
+    if (isGroupLinked(next)) {
+      const primary = [...next][0];
+      setLinkedState(deviceStates[primary] || DEFAULT_UI_STATE);
+    }
+
+    persistLink(next);
   };
 
   const getTargetIds = useCallback(
@@ -294,7 +326,7 @@ export function LinkProvider({ children, deviceIds = [] }) {
 
       await refreshLiveStatus(ids);
     },
-    [getTargetIds, patchState, refreshLiveStatus, deviceStates, linkedState]
+    [getTargetIds, patchState, refreshLiveStatus, deviceStates]
   );
 
   return (
@@ -303,8 +335,6 @@ export function LinkProvider({ children, deviceIds = [] }) {
         groupLinked,
         linkedIds,
         ready,
-        handleHeaderLink,
-        unlinkAll,
         toggleLinked,
         getState,
         patchState,

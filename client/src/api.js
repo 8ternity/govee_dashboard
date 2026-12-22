@@ -48,6 +48,8 @@ export const api = {
 
   getPresets: () => request('/presets'),
   addPreset: (body) => request('/presets', { method: 'POST', body: JSON.stringify(body) }),
+  updatePreset: (id, body) =>
+    request(`/presets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deletePreset: (id) => request(`/presets/${id}`, { method: 'DELETE' }),
   applyPreset: (id) => request(`/presets/${id}/apply`, { method: 'POST' }),
 

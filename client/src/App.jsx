@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Lightbulb, Link2, Unlink, AlertTriangle, X, RefreshCw, Loader2 } from 'lucide-react';import { api } from './api';
+import { Lightbulb, Link2, AlertTriangle, X, RefreshCw, Loader2 } from 'lucide-react';
+import { api } from './api';
 import { LinkProvider, useLink } from './context/LinkContext';
 import { needsEventSubReconnect } from './utils/twitch';
 import { useT } from './i18n';
@@ -25,7 +26,7 @@ function Dashboard({ onDeviceIdsChange }) {
   const [error, setError] = useState(null);
   const [errorKind, setErrorKind] = useState('destructive');
   const [errorKey, setErrorKey] = useState(null);
-  const { groupLinked, linkedIds, handleHeaderLink } = useLink();
+  const { groupLinked, linkedIds } = useLink();
   const [showLinkBanner, setShowLinkBanner] = useState(false);
   const [twitchAlert, setTwitchAlert] = useState(null);
   const [reauthing, setReauthing] = useState(false);
@@ -105,7 +106,12 @@ function Dashboard({ onDeviceIdsChange }) {
         }
         applySyncResult(sync);
       })
-      .catch(() => {});
+      .catch((err) => {
+        // Erreur d'infrastructure explicite (ex. port UDP 4002 occupé par un
+        // autre programme) : on l'affiche plutôt que d'afficher des lumières
+        // à tort « hors ligne » sans explication.
+        if (err?.key) setError(err.message);
+      });
   }, [onDeviceIdsChange, applySyncResult]);
 
   const handleReorder = async (ids) => {
@@ -166,21 +172,6 @@ function Dashboard({ onDeviceIdsChange }) {
           </div>
 
           <div className="flex items-center gap-2">
-            <Button
-              variant={groupLinked ? 'default' : 'outline'}
-              size="sm"
-              className={cn(groupLinked && 'bg-success text-success-foreground hover:bg-success/90')}
-              onClick={handleHeaderLink}
-              title={groupLinked ? t('app.unlinkTitle') : t('app.linkTitle')}
-            >
-              {groupLinked ? <Unlink /> : <Link2 />}
-              {t('app.linkLights')}
-              {groupLinked && (
-                <span className="bg-background text-success rounded-full px-1.5 text-xs font-semibold">
-                  {linkedIds.size}
-                </span>
-              )}
-            </Button>
             <SettingsMenu devices={devices} onAdded={load} onError={setError} />
           </div>
         </div>
