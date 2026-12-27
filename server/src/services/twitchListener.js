@@ -28,8 +28,14 @@ const debug = {
 
 let ws = null;
 let reconnectTimer = null;
-let reactionBusy = false;
+let activeReaction = null;
 let intentionalStop = false;
+
+// Prolongation d'une réaction en cours par événements simultanés du
+// même type (ex. gift train) : durée totale = base × (1 + événements
+// supplémentaires), plafonnée à 3× la durée de base et à 120 s.
+const MAX_REACTION_MULTIPLIER = 3;
+const MAX_REACTION_DURATION_SEC = 120;
 
 function clearReconnectTimer() {
   if (reconnectTimer) {
@@ -267,6 +273,33 @@ function extractChatSubInfo(event) {
   return null;
 }
 
+function computeExtendedTotalSec(reaction) {
+  return Math.min(
+    MAX_REACTION_DURATION_SEC,
+    MAX_REACTION_MULTIPLIER * reaction.baseDurationSec,
+    reaction.baseDurationSec * (reaction.extraCount + 1),
+  );
+}
+
+function scheduleReactionEnd(reaction, remainingMs) {
+  if (reaction.timer) clearTimeout(reaction.timer);
+  reaction.timer = setTimeout(() => {
+    if (activeReaction === reaction) activeReaction = null;
+  }, Math.max(remainingMs, 0));
+}
+
+function extendActiveReaction(reaction) {
+  const totalSec = computeExtendedTotalSec(reaction);
+  pushLog('action', {
+    key: 'twitch.debug.reactionExtended',
+    params: { eventKey: reaction.eventKey, multiplier: reaction.extraCount + 1, durationSec: totalSec },
+  }, { eventKey: reaction.eventKey, presetId: reaction.presetId, extraCount: reaction.extraCount, durationSec: totalSec });
+  // La restauration est prolongée et la fin de la réaction recalée
+  // sur la même échéance (une seule source de vérité).
+  scheduleReactionEnd(reaction, reaction.extend(totalSec));
+  return totalSec;
+}
+
 async function handleReaction(eventKey, meta) {
   const config = getConfig();
 
@@ -281,21 +314,43 @@ async function handleReaction(eventKey, meta) {
     return { ok: false, reason: 'no_mapping' };
   }
 
-  if (reactionBusy) {
+  const durationSec = eventKey === 'raid_incoming'
+    ? config.raidReactionDurationSec
+    : config.reactionDurationSec;
+
+  if (activeReaction) {
+    if (activeReaction.eventKey === eventKey) {
+      // Même type pendant la réaction (ex. gift train) : on ne
+      // ré-applique pas, on prolonge la durée totale à la place.
+      activeReaction.extraCount += 1;
+      if (activeReaction.extend) {
+        const totalSec = extendActiveReaction(activeReaction);
+        return { ok: true, extended: true, durationSec: totalSec, extraCount: activeReaction.extraCount };
+      }
+      // Application encore en cours : compté, prolongé à sa fin.
+      return { ok: true, extended: true, durationSec: computeExtendedTotalSec(activeReaction), extraCount: activeReaction.extraCount };
+    }
     pushLog('warn', { key: 'twitch.debug.eventReactionBusy', params: { eventKey } }, meta);
     return { ok: false, reason: 'busy' };
   }
 
-  reactionBusy = true;
-  const durationSec = eventKey === 'raid_incoming'
-    ? config.raidReactionDurationSec
-    : config.reactionDurationSec;
+  // Marqué avant l'application pour bloquer les événements
+  // concurrent pendant l'application elle-même.
+  const reaction = {
+    eventKey,
+    presetId,
+    baseDurationSec: durationSec,
+    extraCount: 0,
+    extend: null,
+    timer: null,
+  };
+  activeReaction = reaction;
 
   try {
     const preset = store.getPresets().find((p) => p.id === presetId);
     const result = await applyPresetWithRestore(presetId, durationSec);
     if (!result.applied.length) {
-      reactionBusy = false;
+      activeReaction = null;
       pushLog('error', { key: 'twitch.debug.presetNoLights', params: { eventKey } }, {
         ...meta,
         presetId,
@@ -303,6 +358,7 @@ async function handleReaction(eventKey, meta) {
       });
       return { ok: false, reason: 'no_devices' };
     }
+    reaction.extend = result.extend;
     pushLog('action', { key: 'twitch.debug.presetApplied', params: { eventKey } }, {
       ...meta,
       presetId,
@@ -310,10 +366,14 @@ async function handleReaction(eventKey, meta) {
       ips: result.applied,
       durationSec: result.durationSec,
     });
-    setTimeout(() => { reactionBusy = false; }, durationSec * 1000);
+    if (reaction.extraCount > 0) {
+      extendActiveReaction(reaction);
+    } else {
+      scheduleReactionEnd(reaction, durationSec * 1000);
+    }
     return { ok: true, ...result };
   } catch (err) {
-    reactionBusy = false;
+    activeReaction = null;
     pushLog('error', { key: 'twitch.debug.presetFailed', params: { eventKey } }, { ...meta, error: readableError(err) });
     return { ok: false, reason: 'apply_error', error: readableError(err) };
   }

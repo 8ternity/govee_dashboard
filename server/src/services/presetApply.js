@@ -188,7 +188,18 @@ export async function applyPresetWithRestore(presetId, durationSec) {
 
   const applied = await applyPreset(preset);
 
-  setTimeout(async () => {
+  // Timer de restauration annulable : le listener Twitch peut prolonger
+  // la réaction (ex. gift train) en appelant extend() avec la durée
+  // totale souhaitée, mesurée depuis le début de l'application.
+  // La restauration n'a lieu qu'une seule fois, sur le snapshot
+  // capturé AVANT l'application.
+  const startedAt = Date.now();
+  let restoreTimer = null;
+  let restored = false;
+
+  const restore = async () => {
+    if (restored) return;
+    restored = true;
     for (const ip of ips) {
       try {
         await restoreSnapshot(ip, snapshots[ip]);
@@ -196,7 +207,26 @@ export async function applyPresetWithRestore(presetId, durationSec) {
         /* ignore restore errors */
       }
     }
-  }, durationSec * 1000);
+  };
 
-  return { applied, ips, durationSec };
+  const scheduleRestore = (delayMs) => {
+    if (restoreTimer) clearTimeout(restoreTimer);
+    restoreTimer = setTimeout(() => { restore(); }, Math.max(delayMs, 0));
+  };
+
+  scheduleRestore(durationSec * 1000);
+
+  return {
+    applied,
+    ips,
+    durationSec,
+    // Prolonge jusqu'à totalDurationSec depuis le début de
+    // l'application. Retourne le temps restant avant restauration.
+    extend(totalDurationSec) {
+      if (restored) return 0;
+      const remainingMs = startedAt + totalDurationSec * 1000 - Date.now();
+      scheduleRestore(remainingMs);
+      return Math.max(remainingMs, 0);
+    },
+  };
 }

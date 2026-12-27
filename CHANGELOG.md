@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **Simultaneous events extend the reaction instead of being dropped** — when several events of the same type arrive while a Twitch reaction is active (e.g. a gift train of 5 subs), the preset is no longer re-applied and the extra events are no longer discarded: each one extends the total duration by one base duration (base × (1 + extra events)), capped at 3× the base duration and 120 s. The original snapshot is captured once and restored once, on the extended deadline; `applyPresetWithRestore` now returns an `extend(totalDurationSec)` handle for this. Events of a different type while a reaction is active are still ignored.
+
 ## [1.1.3] — 2026-12-22
 
 ### Added
