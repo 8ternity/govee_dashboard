@@ -45,6 +45,7 @@ const TWITCH_EVENTS = [
 ];
 
 const DEV_CONSOLE = 'https://dev.twitch.tv/console/apps';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const logLevelClass = {
   info: 'text-muted-foreground',
@@ -161,6 +162,16 @@ export default function TwitchPanel({ presets, onError }) {
       });
       const saved = await api.testTwitch();
       setConfig(saved);
+      // POST /twitch/test ne fait que planifier la reconnexion (WS + abonnements) :
+      // on garde l'indicateur de chargement jusqu'à ce que l'alerte disparaisse.
+      for (let attempt = 0; attempt < 10; attempt++) {
+        await sleep(1500);
+        const debug = await api.getTwitchDebug().catch(() => null);
+        if (!debug) continue;
+        setDebugSnapshot(debug);
+        setConfig((c) => (c ? { ...c, debug } : c));
+        if (!needsEventSubReconnect(debug, saved?.enabled)) break;
+      }
     } catch (err) {
       onError(err);
       try {
@@ -331,9 +342,11 @@ export default function TwitchPanel({ presets, onError }) {
 
             <CardContent className="space-y-5">
               {reconnectAlert && config.enabled && (
-                <Alert variant="warning">
-                  <AlertTriangle />
-                  <AlertTitle>{t('twitch.disconnectedAlert')}</AlertTitle>
+                <Alert variant="warning" aria-busy={testing || undefined}>
+                  {testing ? <Loader2 className="animate-spin" /> : <AlertTriangle />}
+                  <AlertTitle>
+                    {testing ? t('twitch.disconnectedAlertBusy') : t('twitch.disconnectedAlert')}
+                  </AlertTitle>
                   <AlertDescription>
                     {reconnectAlert.message || t('twitch.reconnectMessage')}
                     <Button size="sm" variant="secondary" className="mt-2" onClick={handleTest} disabled={testing}>

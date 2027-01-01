@@ -17,6 +17,7 @@ const INVALID_CLIENT_KEYS = [
   'twitch.oauthInvalidClientExchange',
 ];
 const DEV_CONSOLE = 'https://dev.twitch.tv/console/apps';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function Dashboard({ onDeviceIdsChange }) {
   const t = useT();
@@ -148,11 +149,21 @@ function Dashboard({ onDeviceIdsChange }) {
   }, []);
 
   const handleReauth = async () => {
+    if (reauthing) return;
     setReauthing(true);
     try {
       await api.testTwitch();
-      const data = await api.getTwitch();
-      setTwitchAlert(needsEventSubReconnect(data?.debug, data?.enabled));
+      // POST /twitch/test ne fait que planifier la reconnexion (WS + abonnements) :
+      // on garde l'indicateur de chargement jusqu'à ce que l'alerte disparaisse,
+      // plutôt que de laisser la bannière figée jusqu'au prochain sondage.
+      for (let attempt = 0; attempt < 10; attempt++) {
+        await sleep(1500);
+        const data = await api.getTwitch().catch(() => null);
+        if (!data) continue;
+        const next = needsEventSubReconnect(data?.debug, data?.enabled);
+        setTwitchAlert(next);
+        if (!next) break;
+      }
     } catch (err) {
       showError(err);
     } finally {
@@ -218,9 +229,11 @@ function Dashboard({ onDeviceIdsChange }) {
         )}
 
         {twitchAlert && (
-          <Alert variant="warning">
-            <AlertTriangle />
-            <AlertTitle>{t('app.eventSubReauthTitle')}</AlertTitle>
+          <Alert variant="warning" aria-busy={reauthing || undefined}>
+            {reauthing ? <Loader2 className="animate-spin" /> : <AlertTriangle />}
+            <AlertTitle>
+              {reauthing ? t('app.eventSubReauthTitleBusy') : t('app.eventSubReauthTitle')}
+            </AlertTitle>
             <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
               <span>{twitchAlert.message}</span>
               <Button size="sm" variant="secondary" onClick={handleReauth} disabled={reauthing}>
